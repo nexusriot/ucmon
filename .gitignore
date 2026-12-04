@@ -5,14 +5,28 @@
 /cmd/ucmon/ucmon
 *.deb
 
-# Test artifacts (make test-race; go test -c, e.g. the e2e binary)
+# Test artifacts (make test-race; go test -c, e.g. the e2e binary;
+# go test -cpuprofile/-memprofile)
 coverage.out
 *.coverprofile
 *.test
+*.prof
+
+# Snapshot reports (`w`, `report_dir`) when pointed at the checkout
+ucmon-report-*.txt
+
+# Local Go workspace and debugger binaries
+go.work
+go.work.sum
+__debug_bin*
+
+# Per-user Claude Code settings
+.claude/settings.local.json
 
 # Editors and OS
 .idea/
 .vscode/
 *.swp
+*.swo
 *~
 .DS_Store

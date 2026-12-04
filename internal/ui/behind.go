@@ -28,6 +28,7 @@ const (
 	fetchHealth
 	fetchDetail
 	fetchKmsg
+	fetchServices
 	numFetchKinds
 )
 
@@ -51,6 +52,8 @@ func (f fetchKind) String() string {
 		return "process detail"
 	case fetchKmsg:
 		return "kernel log"
+	case fetchServices:
+		return "services"
 	case fetchConns:
 		return "connections"
 	case fetchSys:

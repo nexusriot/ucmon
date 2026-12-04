@@ -68,6 +68,15 @@ func geometryFixture(t *testing.T, w, h int) Model {
 	m.netHeader = m.buildNetHeader()
 	m.netText = m.renderNetText()
 	m.netVP.SetContent(hardClipLinesToWidth(m.netText, m.netVP.Width))
+	m.addKernelRecords([]probe.KernelRecord{
+		{Seq: 1, Level: 6, At: nonZeroTime(), Text: "usb 1-1.3: new high-speed USB device number 4 using dwc_otg"},
+		{Seq: 2, Level: 3, At: nonZeroTime(), Text: "mmcblk0: error -110 transferring data, sector 123456, nr 8, cmd response 0x900, card status 0xb00"},
+		{Seq: 3, Level: 4, At: nonZeroTime(), Text: "hwmon hwmon1: Undervoltage detected!"},
+	})
+	m.applyServices(probe.ServicesSnapshot{Available: true, TakenAt: nonZeroTime(), Units: []probe.ServiceUnit{
+		{Name: "bluetooth.service", Load: "loaded", Active: "failed", Sub: "failed", Description: "Bluetooth service"},
+		{Name: "systemd-journald.service", Load: "loaded", Active: "active", Sub: "running", Description: "Journal Service with a rather long description that will not fit"},
+	}})
 	return m
 }
 

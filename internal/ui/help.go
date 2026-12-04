@@ -14,7 +14,7 @@ var helpSections = []struct {
 }{
 	{"Global", [][2]string{
 		{"tab / → , shift+tab / ←", "next / previous tab"},
-		{"1–8", "jump to tab"},
+		{"1–9, 0", "jump to tab"},
 		{"space", "pause sampling (alerts keep running)"},
 		{"z", "expand a metric to a full-screen graph"},
 		{"Z", "reset session peaks"},
@@ -31,7 +31,7 @@ var helpSections = []struct {
 	}},
 	{"Processes tab", [][2]string{
 		{"↑ ↓ pgup pgdn home end", "move cursor"},
-		{"s", "cycle sort (CPU/MEM/I-O/PID/NAME)"},
+		{"s", "cycle sort: CPU, MEM, I/O, PID, NAME"},
 		{"t", "toggle tree view"},
 		{"enter", "open process details"},
 		{"k / K", "SIGTERM / SIGKILL (y confirms)"},
@@ -55,6 +55,17 @@ var helpSections = []struct {
 	{"Alerts tab", [][2]string{
 		{"m", "mute / unmute banner"},
 		{"c", "clear alert log"},
+	}},
+	{"Kernel tab", [][2]string{
+		{"↑ ↓ home end", "scroll; end resumes following"},
+		{"l / f", "cycle level / category"},
+		{"/ , ctrl+u", "search / clear search"},
+		{"c", "clear the view"},
+	}},
+	{"Services tab", [][2]string{
+		{"↑ ↓ / enter", "select / systemctl status"},
+		{"S / X / R", "start / stop / restart"},
+		{"f , /", "state filter / search"},
 	}},
 }
 
@@ -96,14 +107,26 @@ func helpBlocks(width int) []string {
 }
 
 // wrapWords breaks s into lines of at most width runes at spaces (width 0:
-// one line).
+// one line). A word longer than a whole line — "(CPU/MEM/I-O/PID/NAME)" in a
+// narrow column — is split where it must be rather than cut off.
 func wrapWords(s string, width int) []string {
 	if width <= 0 || lipgloss.Width(s) <= width {
 		return []string{s}
 	}
+	var words []string
+	for _, w := range strings.Fields(s) {
+		for r := []rune(w); ; {
+			if len(r) <= width {
+				words = append(words, string(r))
+				break
+			}
+			words = append(words, string(r[:width]))
+			r = r[width:]
+		}
+	}
 	var out []string
 	line := ""
-	for _, w := range strings.Fields(s) {
+	for _, w := range words {
 		switch {
 		case line == "":
 			line = w
@@ -125,11 +148,21 @@ func (m Model) viewHelp() string {
 		subtleStyle.Render("(esc or ? to close)")
 	content := head + "\n\n" + helpContent()
 
-	// Two-column layout when the terminal is wide but short (uConsole),
-	// split between sections so none is broken across the columns.
+	// Two (or, on a wide terminal, three) columns when the terminal is wide
+	// but short (uConsole), split between sections so none is broken across
+	// the columns.
 	if strings.Count(content, "\n") > bodyH && w >= 100 {
-		colW := (w-2)/2 - 1
-		content = head + "\n\n" + twoColumns(helpBlocks(colW), colW)
+		for n := 2; n <= 3; n++ {
+			// The box's inner width is w-2; columns are 2 apart.
+			colW := (w - 2 - 2*(n-1)) / n
+			if n == 3 && colW < 40 {
+				break
+			}
+			content = head + "\n\n" + columns(helpBlocks(colW), n, colW)
+			if strings.Count(content, "\n") <= bodyH {
+				break
+			}
+		}
 	}
 
 	return m.box(content)
@@ -137,42 +170,66 @@ func (m Model) viewHelp() string {
 
 // twoColumns places whole blocks side by side, splitting the list where the
 // taller column is shortest.
-func twoColumns(blocks []string, colW int) string {
-	split := func(k int) (left, right []string) {
-		for i, bl := range blocks {
-			lines := strings.Split(strings.TrimRight(bl, "\n"), "\n")
-			col := &right
-			if i < k {
-				col = &left
-			}
-			if len(*col) > 0 {
-				*col = append(*col, "")
-			}
-			*col = append(*col, lines...)
-		}
-		return left, right
-	}
-	best := 1
-	for k := 1; k < len(blocks); k++ {
-		l, r := split(k)
-		bl, br := split(best)
-		if max(len(l), len(r)) < max(len(bl), len(br)) {
-			best = k
-		}
-	}
-	left, right := split(best)
+func twoColumns(blocks []string, colW int) string { return columns(blocks, 2, colW) }
 
+// columns lays whole blocks out in up to n columns, in order, choosing the
+// split that makes the tallest column shortest: the smallest height at which
+// filling each column greedily needs no more than n of them.
+func columns(blocks []string, n, colW int) string {
+	split := make([][]string, len(blocks))
+	total := 0
+	for i, bl := range blocks {
+		split[i] = strings.Split(strings.TrimRight(bl, "\n"), "\n")
+		total += len(split[i]) + 1
+	}
+	fill := func(h int) ([][]string, bool) {
+		var cols [][]string
+		var cur []string
+		for _, lines := range split {
+			need := len(lines)
+			if len(cur) > 0 {
+				need++ // the blank line between blocks
+			}
+			if len(cur) > 0 && len(cur)+need > h {
+				cols = append(cols, cur)
+				cur = nil
+			}
+			if len(cur) > 0 {
+				cur = append(cur, "")
+			}
+			cur = append(cur, lines...)
+		}
+		if len(cur) > 0 {
+			cols = append(cols, cur)
+		}
+		return cols, len(cols) <= n
+	}
+	var cols [][]string
+	for h := 1; h <= total; h++ {
+		if c, ok := fill(h); ok {
+			cols = c
+			break
+		}
+	}
+
+	rows := 0
+	for _, c := range cols {
+		rows = max(rows, len(c))
+	}
 	var b strings.Builder
-	for i := range max(len(left), len(right)) {
-		l := ""
-		if i < len(left) {
-			l = ansiSafeTruncate(left[i], colW)
+	for i := range rows {
+		var line strings.Builder
+		for j, c := range cols {
+			cell := ""
+			if i < len(c) {
+				cell = ansiSafeTruncate(c[i], colW)
+			}
+			line.WriteString(cell)
+			if j < len(cols)-1 {
+				line.WriteString(strings.Repeat(" ", max(0, colW-lipgloss.Width(cell))+2))
+			}
 		}
-		b.WriteString(l + strings.Repeat(" ", max(0, colW-lipgloss.Width(l))+2))
-		if i < len(right) {
-			b.WriteString(ansiSafeTruncate(right[i], colW))
-		}
-		b.WriteString("\n")
+		b.WriteString(strings.TrimRight(line.String(), " ") + "\n")
 	}
 	return b.String()
 }

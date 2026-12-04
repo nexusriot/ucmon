@@ -36,8 +36,9 @@ type kernelGroup struct {
 }
 
 type kmsgMsg struct {
-	events []probe.KernelEvent
-	err    error
+	events  []probe.KernelEvent
+	records []probe.KernelRecord // every kernel line, for the Kernel tab
+	err     error
 }
 
 // kmsgMaxErrors is how many reads in a row may fail before ucmon stops
@@ -46,21 +47,33 @@ const kmsgMaxErrors = 5
 
 func fetchKmsgCmd(w *probe.KmsgWatcher) tea.Cmd {
 	return func() tea.Msg {
-		evs, err := w.Read()
-		return kmsgMsg{evs, err}
+		evs, recs, err := w.ReadAll()
+		return kmsgMsg{events: evs, records: recs, err: err}
 	}
 }
 
 // FollowKernelLog starts following /dev/kmsg when the config asks for it and
 // the kernel allows it. Only the TUI does: --once and the exporter's
 // per-scrape models live too briefly to see an event happen. Where the log
-// is unreadable the alerts stay off; `ucmon doctor` says why.
+// is unreadable the alerts stay off; `ucmon doctor` says why, and so does the
+// Kernel tab.
+//
+// The watcher starts at the end of the log — earlier errors are history, not
+// alerts — but the Kernel tab starts from what the ring already holds, read
+// once here. The tab keys records by sequence number, so a line logged
+// between the two reads is not shown twice.
 func (m *Model) FollowKernelLog() {
 	if !m.cfg.KernelLogEnabled || m.kmsg != nil {
 		return
 	}
-	if w, err := probe.OpenKmsg(); err == nil {
-		m.kmsg = w
+	w, err := probe.OpenKmsg()
+	if err != nil {
+		m.kmsgErr = err
+		return
+	}
+	m.kmsg, m.kmsgErr = w, nil
+	if recs, err := probe.ReadKmsgBacklog(); err == nil {
+		m.addKernelRecords(recs)
 	}
 }
 
@@ -182,6 +195,7 @@ func (m *Model) handleKmsg(msg kmsgMsg) {
 		}
 	}
 	m.klog.observe(msg.events, m.alertNow(), w, m.diskHidden)
+	m.addKernelRecords(msg.records)
 	if msg.err == nil {
 		m.klog.errs = 0
 		return
@@ -190,6 +204,7 @@ func (m *Model) handleKmsg(msg kmsgMsg) {
 	if m.klog.errs >= kmsgMaxErrors {
 		_ = m.kmsg.Close()
 		m.kmsg = nil
+		m.kmsgErr = fmt.Errorf("%w (stopped following it after %d failed reads)", msg.err, kmsgMaxErrors)
 		m.setNotice(errStyle.Render(fmt.Sprintf("kernel log: %v — stopped following it", msg.err)))
 	}
 }

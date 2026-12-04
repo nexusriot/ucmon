@@ -522,7 +522,7 @@ func quit(t *testing.T, tm *term) {
 
 func TestTUIStartsCyclesTabsAndQuits(t *testing.T) {
 	tm := startTUI(t, writeConfig(t, ""))
-	for _, k := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
+	for _, k := range []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"} {
 		tm.send(k)
 	}
 	m := tm.mark()
@@ -882,6 +882,41 @@ func TestTUIKernelLogAlerts(t *testing.T) {
 			t.Errorf("%s should have been ignored", never)
 		}
 	}
+}
+
+// The Kernel tab shows every kernel line, not just the ones that alert, with
+// its severity and category, and filters by level.
+func TestTUIKernelTab(t *testing.T) {
+	tm := startTUI(t, writeConfig(t, ""), "--tab", "kernel")
+	tm.waitFor("Kernel log", 10*time.Second)
+	writeKmsg(t,
+		"6,1,{now},-;usb 1-1: new high-speed USB device number 7",
+		"3,2,{now},-;mmcblk9: error -110 transferring data",
+		"14,3,{now},-;systemd[1]: user space, not the kernel",
+	)
+	tm.waitFor("usb 1-1: new high-speed USB device number 7", 10*time.Second)
+	tm.waitFor("mmcblk9: error -110", 5*time.Second)
+	// The user-space record is not the kernel's, so it is not counted.
+	tm.waitFor("2 lines", 5*time.Second)
+
+	// l three times: all → info+ → warn+ → err+. Under err+ a search for
+	// the info-level USB line finds nothing. (The output is a history of
+	// frame diffs, so what is on screen is checked by what appears, not by
+	// what is absent.)
+	m := tm.mark()
+	tm.send("l", "l", "l")
+	tm.waitForAfter(m, "level: err+", 5*time.Second)
+	m = tm.mark()
+	tm.send("/", "U", "S", "B", "\r")
+	tm.waitForAfter(m, "no lines match the filter", 5*time.Second)
+	quit(t, tm)
+}
+
+// The container has no systemd: the Services tab says so instead of failing.
+func TestTUIServicesTabWithoutSystemd(t *testing.T) {
+	tm := startTUI(t, writeConfig(t, ""), "--tab", "services")
+	tm.waitFor("No service list", 10*time.Second)
+	quit(t, tm)
 }
 
 // alert_cmd and alert_log_file fire from the TUI: a threshold every host

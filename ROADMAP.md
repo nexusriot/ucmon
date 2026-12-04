@@ -3,6 +3,30 @@
 Planned work and known limitations, roughly in priority order. See
 [DESIGN.md](DESIGN.md) for how the current features are built.
 
+## Shipped in 0.13.0
+
+**Kernel tab** (`9`). A `dmesg --follow`-style tail of the kernel log, from
+what the ring held at startup onwards: severity-colored lines tagged storage,
+USB, power, thermal or net, filtered by level (`l`), category (`f`) and
+text (`/`), following the newest line until you scroll back. It shares the
+follower behind the kernel-log alerts, so it needs the same access, and says
+why when it is denied.
+
+**Services tab** (`0`). systemd services, failed first, with state and
+description; a state filter and search; `systemctl status` on `enter`; and
+start/stop/restart (`S`/`X`/`R`) behind a y/N confirmation. A failed unit
+raises a warning alert and flags the tab label. `services_enabled` (default
+on) turns the polling off; hosts without systemd show a one-line reason, and
+`ucmon doctor` reports `systemctl`.
+
+**UI package split.** `model.go` (3,200 lines) is now the model and its
+dispatch; each tab is a `tab_*.go` file with its own state struct (embedded
+in `Model`), message handlers, key map and view, and key routing lives in
+`keys.go`. Ten tabs do not fit 120 columns with every nicety, so the header
+drops the size readout, then the padding between tabs, and only then hides
+tabs — keeping the active one in view. The help overlay goes to three
+columns when two cannot hold it.
+
 ## Shipped in 0.12.0
 
 **Read-only remount alert.** When ext4 hits I/O errors it remounts the
@@ -323,13 +347,6 @@ process CPU% and disk I/O rates; first test suite (57 tests).
   with no scraper: a plain file something else rotates and plots afterwards.
   JSONL is the right shape now that `SnapshotJSON` exists, and `--once --json`
   already produces exactly one record of it.
-- **Services tab** — failed/active systemd units via `systemctl` shell-out
-  (same graceful-absence pattern as vcgencmd), with start/restart/stop behind
-  the existing y/N confirm flow.
-- **Kernel log tail tab** — a `dmesg --follow` style view with severity
-  coloring. The follower and the alerts on it shipped in 0.12.0; the tab
-  would show everything else the log says, filtered to what matters on a
-  handheld (USB, power, thermal, storage).
 - **Staggered sampling** — proc/slow fetches all fire on the same tick when
   their multiples align (every 15 s by default), a small thundering herd on a
   CM4. In-flight guards (0.8.0) stop the herd from *compounding*, the header

@@ -206,7 +206,8 @@ jobs:
                         "cpufreq governor write" "pressure stall (PSI)" \
                         "per-process disk I/O" "battery" "GPU / VideoCore" \
                         "backlight brightness" "wireless link details" \
-                        "WWAN modem" "unprivileged ICMP" "storage wear"; do
+                        "WWAN modem" "unprivileged ICMP" "storage wear" \
+                        "systemd services"; do
             grep -qF "$source" doctor.txt || { echo "doctor omits: $source"; exit 1; }
           done
           # Every entry carries a verdict, and the two writable sources carry

@@ -130,22 +130,45 @@ func mmcHostDisk(host string) (string, bool) {
 // into the log (facility > 0: systemd, or anything with write access) are not
 // the kernel's word on anything.
 func parseKmsgRecord(line string) (usec int64, text string, ok bool) {
+	h, ok := parseKmsgHeader(line)
+	return h.usec, h.text, ok
+}
+
+// kmsgHeader is one parsed /dev/kmsg record.
+type kmsgHeader struct {
+	level int    // syslog severity, 0 (emerg) … 7 (debug)
+	seq   uint64 // the kernel's record sequence number
+	usec  int64
+	text  string
+}
+
+func parseKmsgHeader(line string) (kmsgHeader, bool) {
 	if line == "" || line[0] == ' ' {
-		return 0, "", false
+		return kmsgHeader{}, false
 	}
 	head, text, ok := strings.Cut(line, ";")
 	if !ok {
-		return 0, "", false
+		return kmsgHeader{}, false
 	}
 	f := strings.SplitN(head, ",", 4)
 	if len(f) < 3 {
-		return 0, "", false
+		return kmsgHeader{}, false
 	}
-	if prio, err := strconv.Atoi(f[0]); err != nil || prio>>3 != 0 {
-		return 0, "", false
+	prio, err := strconv.Atoi(f[0])
+	if err != nil || prio>>3 != 0 {
+		return kmsgHeader{}, false
 	}
-	usec, _ = strconv.ParseInt(f[2], 10, 64)
-	return usec, text, true
+	seq, _ := strconv.ParseUint(f[1], 10, 64)
+	usec, _ := strconv.ParseInt(f[2], 10, 64)
+	return kmsgHeader{level: prio & 7, seq: seq, usec: usec, text: text}, true
+}
+
+// KernelRecord is one kernel log line as the Kernel tab shows it.
+type KernelRecord struct {
+	Seq   uint64    // the kernel's sequence number: strictly increasing
+	Level int       // syslog severity, 0 (emerg) … 7 (debug)
+	At    time.Time // when the kernel logged it
+	Text  string
 }
 
 // recordTime turns a record's timestamp into wall-clock time, so an event read
@@ -206,14 +229,26 @@ func (w *KmsgWatcher) Close() error { return unix.Close(w.fd) }
 // Read drains every record available now and returns the ones ucmon alerts
 // on. It never blocks; on an error it still returns what it parsed first.
 func (w *KmsgWatcher) Read() ([]KernelEvent, error) {
+	evs, _, err := w.read(false)
+	return evs, err
+}
+
+// ReadAll is Read that also returns every kernel record it drained, for the
+// Kernel tab.
+func (w *KmsgWatcher) ReadAll() ([]KernelEvent, []KernelRecord, error) {
+	return w.read(true)
+}
+
+func (w *KmsgWatcher) read(keep bool) ([]KernelEvent, []KernelRecord, error) {
 	var events []KernelEvent
+	var records []KernelRecord
 	now, mono := time.Now(), monotonicNow()
 	for range kmsgMaxPerRead {
 		n, err := unix.Read(w.fd, w.buf)
 		switch {
 		case errors.Is(err, unix.EAGAIN), err == nil && n == 0:
 			// Caught up (EAGAIN), or a FIFO with no writer (EOF).
-			return events, nil
+			return events, records, nil
 		case errors.Is(err, unix.EPIPE):
 			// The ring wrapped past us: records were lost, and the next
 			// read resumes at the oldest one still there.
@@ -221,7 +256,7 @@ func (w *KmsgWatcher) Read() ([]KernelEvent, error) {
 		case errors.Is(err, unix.EINTR):
 			continue
 		case err != nil:
-			return events, err
+			return events, records, err
 		}
 		data := append(w.carry, w.buf[:n]...)
 		last := bytes.LastIndexByte(data, '\n')
@@ -236,11 +271,15 @@ func (w *KmsgWatcher) Read() ([]KernelEvent, error) {
 		}
 		w.carry = append([]byte(nil), data[last+1:]...)
 		for _, line := range strings.Split(string(data[:last]), "\n") {
-			usec, text, ok := parseKmsgRecord(line)
+			h, ok := parseKmsgHeader(line)
 			if !ok {
 				continue
 			}
-			ev, ok := ClassifyKernelLine(text)
+			at := recordTime(h.usec, now, mono)
+			if keep {
+				records = append(records, KernelRecord{Seq: h.seq, Level: h.level, At: at, Text: h.text})
+			}
+			ev, ok := ClassifyKernelLine(h.text)
 			if !ok {
 				continue
 			}
@@ -251,11 +290,41 @@ func (w *KmsgWatcher) Read() ([]KernelEvent, error) {
 				}
 				ev.Device = disk
 			}
-			ev.At = recordTime(usec, now, mono)
+			ev.At = at
 			events = append(events, ev)
 		}
 	}
-	return events, nil
+	return events, records, nil
+}
+
+// ReadKmsgBacklog returns what the kernel log already holds — boot messages
+// and everything since, as far back as the ring reaches — for the Kernel tab
+// to start from. Only a real /dev/kmsg has history: on a FIFO or a file
+// stand-in it returns nothing rather than consume records the watcher is
+// waiting for.
+func ReadKmsgBacklog() ([]KernelRecord, error) { return readKmsgBacklogAt(kmsgPath) }
+
+func readKmsgBacklogAt(path string) ([]KernelRecord, error) {
+	if fi, err := os.Stat(path); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return nil, err
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	w := &KmsgWatcher{fd: fd, buf: make([]byte, 8192)}
+	defer w.Close()
+	var all []KernelRecord
+	// A drain stops after kmsgMaxPerRead reads; a full ring holds more, so
+	// keep going until one comes back empty.
+	for range 64 {
+		_, recs, err := w.ReadAll()
+		all = append(all, recs...)
+		if err != nil || len(recs) == 0 {
+			return all, err
+		}
+	}
+	return all, nil
 }
 
 // CheckKernelLog reports whether the kernel log can be followed.

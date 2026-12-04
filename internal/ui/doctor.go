@@ -107,6 +107,12 @@ func doctorConfig(b *strings.Builder, cfg config.Config, cfgPath string) {
 	if !cfg.AlertsEnabled {
 		off["alerts_enabled"] = "false — no banner, no Alerts tab entries"
 	}
+	if !cfg.KernelLogEnabled {
+		off["kernel_log_enabled"] = "false — no kernel-log alerts, empty Kernel tab"
+	}
+	if !cfg.ServicesEnabled {
+		off["services_enabled"] = "false — systemctl is never run; empty Services tab"
+	}
 	if len(cfg.NetIgnore) > 0 {
 		off["net_ignore"] = strings.Join(cfg.NetIgnore, ", ") + " — matching interfaces are hidden"
 	}

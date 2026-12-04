@@ -19,7 +19,7 @@ import (
 
 // Config holds the resolved settings. Missing keys keep their default.
 type Config struct {
-	StartTab string // cpu|mem|proc|disk|net|power|gpu
+	StartTab string // cpu|mem|proc|disk|net|power|gpu|alerts|kernel|services
 
 	FastInterval time.Duration // base tick: CPU / memory / network throughput
 	ProcInterval time.Duration // process & connection list
@@ -98,6 +98,11 @@ type Config struct {
 	// Storage wear + WWAN modem polling.
 	ModemEnabled bool // poll ModemManager on the slow interval
 
+	// ServicesEnabled lists systemd services for the Services tab and raises
+	// an alert per failed unit (needs systemctl and a systemd-booted host;
+	// absent otherwise).
+	ServicesEnabled bool
+
 	// History and UI constants that were fixed in source.
 	HistoryLen    int    // sparkline ring-buffer length
 	ProcsCap      int    // process rows rendered
@@ -162,6 +167,7 @@ func Default() Config {
 
 		EventAlertMinutes: 10,
 		KernelLogEnabled:  true,
+		ServicesEnabled:   true,
 
 		HistoryLen: 200,
 		ProcsCap:   200,
@@ -396,6 +402,8 @@ func apply(cfg *Config, key, val string) bool {
 		cfg.KernelLogEnabled = parseBool(val, cfg.KernelLogEnabled)
 	case "modem_enabled", "modemenabled", "modem":
 		cfg.ModemEnabled = parseBool(val, cfg.ModemEnabled)
+	case "services_enabled", "servicesenabled", "services":
+		cfg.ServicesEnabled = parseBool(val, cfg.ServicesEnabled)
 	case "history_len", "historylen", "spark_history":
 		if n, err := strconv.Atoi(val); err == nil {
 			cfg.HistoryLen = n

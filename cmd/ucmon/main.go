@@ -20,7 +20,7 @@ func main() {
 	jsonOut := flag.Bool("json", false, "with --once, print the snapshot as JSON instead of text")
 	metrics := flag.String("metrics", "", "serve Prometheus metrics on this address (e.g. :9100) and exit on signal (no TUI)")
 	configPath := flag.String("config", "", "config file path (default: "+config.Path()+")")
-	startTab := flag.String("tab", "", "start tab: cpu|mem|proc|disk|net|power|gpu|alerts")
+	startTab := flag.String("tab", "", "start tab: cpu|mem|proc|disk|net|power|gpu|alerts|kernel|services")
 	doctor := flag.Bool("doctor", false, "report which readings this host can produce, and why the rest are missing (no TUI)")
 	checkConfig := flag.Bool("check-config", false, "list config keys ucmon does not recognise and exit (no TUI)")
 	flag.Usage = func() {

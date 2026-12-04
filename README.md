@@ -15,12 +15,14 @@ Built in Go with the [Bubble Tea](https://github.com/charmbracelet/bubbletea) fr
 - **GPU / VideoCore** — Raspberry Pi / uConsole SoC core temp, voltage, clock domains (arm/core/v3d/…) and CPU↔GPU memory split via `vcgencmd`, plus **display backlight readout and `+`/`-` control** (`/sys/class/backlight`)
 - **Alerts** — configurable thresholds (temperature, RAM/swap, disk, battery, load, live Pi throttle flags, **weak WiFi signal, packet loss, PSI pressure, storage wear, read-only remounts, OOM kills, modem registration**, and from the **kernel log**: storage I/O errors, under-voltage, the OOM killer's victim) raise edge-triggered alerts with **flap damping**, plus **predictive alerts on the rate of change** — battery drain %/h with a time-to-empty, filesystem fill with a time-to-full, and temperature climb with a time-to-critical. Alerting keeps running while sampling is paused. A severity-colored banner shows the top alert on every tab; the Alerts tab keeps a timestamped log. Optional **terminal bell** on criticals, an **`alert_cmd` shell hook** (gets `UCMON_ALERT_STATE/SEV/MSG`), and an **on-disk alert log**
 - **Kernel log alerts** — the TUI follows `/dev/kmsg` from startup: storage I/O errors (block layer, MMC, ext4/FAT/btrfs/XFS) raise a critical naming the filesystems on the device — usually well before the card goes read-only — and under-voltage a warning, catching dips too short for vcgencmd and working on boards without it. A flood of lines is one alert counting up. Needs `kernel.dmesg_restrict=0` or `CAP_SYSLOG`; `ucmon doctor` says whether this host allows it
+- **Kernel tab** — a `dmesg --follow`-style tail of the kernel log, starting from what the ring already holds at startup: severity-colored lines with a category tag (storage, USB, power, thermal, net), filters by level (`l`: all → info+ → warn+ → err+), category (`f`) and text (`/`). It follows the newest line until you scroll back; `end` resumes. Same access rules as the kernel-log alerts
+- **Services tab** — systemd services, failed ones first, with active/sub state and description; a state filter (`f`: all → failed → active → inactive) and search; `enter` shows `systemctl status`, and `S`/`X`/`R` start, stop or restart the selected unit after a y/N confirmation (needs root or a polkit rule; the error says so otherwise). A **failed unit raises a warning alert**, and the tab label shows the failed count. Hosts without systemd get a one-line reason instead
 - **Session peaks** — max CPU/temperature/load/memory and minimum battery since start, shown inline and in reports; `Z` resets them
 - **Expanded graphs** — `z` blows one metric up to a full-screen braille chart with a real value axis and min/max/avg, stepping between every series the tab offers. Sparklines of bounded readings (CPU, memory, battery) are drawn on a fixed 0–100 axis, so a core pinned at 100% no longer looks like one sitting idle
 - **Persistent history** — set `history_file` and the sparklines and session peaks survive a restart. It is saved however the session ends: quit, SIGTERM/SIGINT, or the terminal closing (SIGHUP from a closed window or a dropped SSH session)
 - **Snapshot export** — press `w` on any tab to write a plain-text report of all current readings to `ucmon-report-<timestamp>.txt` in `report_dir` (default: your home directory)
 - **Pause** (`space`) freezes sampling to inspect readings — alerts, the kernel log and the OOM counter keep running; **help overlay** (`?`) lists every key
-- **Capability report** — `ucmon doctor` lists every source ucmon reads (PSI, the OOM-kill counter, the kernel log, `vcgencmd`, `iw`, `mmcli`, unprivileged ICMP, `/proc/<pid>/io`, eMMC wear counters, the battery's design capacity, the writable governor and backlight files) as present / absent / denied / read-only, says which rows go missing without each one, and prints the exact udev rule for the two writable ones. `ucmon --check-config` does the same for config keys ucmon does not recognise
+- **Capability report** — `ucmon doctor` lists every source ucmon reads (PSI, the OOM-kill counter, the kernel log, `vcgencmd`, `iw`, `mmcli`, `systemctl`, unprivileged ICMP, `/proc/<pid>/io`, eMMC wear counters, the battery's design capacity, the writable governor and backlight files) as present / absent / denied / read-only, says which rows go missing without each one, and prints the exact udev rule for the two writable ones. `ucmon --check-config` does the same for config keys ucmon does not recognise
 - **Headless mode** — `ucmon --once` prints the full snapshot report to stdout and exits (for SSH sessions and cron); `--once --json` emits the same readings as JSON for scripts
 - **Prometheus exporter** — `ucmon --metrics :9100` serves `/metrics` and `/snapshot` without a TUI, or `metrics_listen` runs one alongside the monitor. Sampling is lazy and rate-limited, so a tight scrape loop cannot peg a CM4
 - **Ignore lists** — `net_ignore` / `disk_ignore` / `temp_ignore` hide noisy names (container veths, snap loop mounts, per-core `coretemp` sensors) from their tab, the `--once` report and the alert engine alike; comma-separated globs where `*` spans `/`, so `/snap/*` covers a whole subtree
@@ -67,7 +69,7 @@ ucmon [flags] [doctor]
                     missing, then exit (no TUI); `ucmon doctor` does the same
   --check-config    list the config keys ucmon does not recognise and exit
   --config <path>   use an explicit config file
-  --tab <name>      start tab: cpu|mem|proc|disk|net|power|gpu|alerts
+  --tab <name>      start tab: cpu|mem|proc|disk|net|power|gpu|alerts|kernel|services
   --version         print the version and exit
 ```
 
@@ -75,15 +77,15 @@ ucmon [flags] [doctor]
 source: it checks every source ucmon reads — thermal sensors, cpufreq, PSI,
 `/proc/<pid>/io`, the battery and its design-capacity counters, `vcgencmd`,
 the OOM-kill counter, the kernel log, the backlight, `iw`, `mmcli`,
-unprivileged ICMP and eMMC wear counters —
+unprivileged ICMP, eMMC wear counters and `systemctl` —
 and prints each one as present, absent, denied or read-only, with what it
 found, which rows go missing without it, and how to get it. For the two
 writable sources (cpufreq `scaling_governor` and backlight `brightness`) that
 remedy is the exact udev rule, ready to paste. It needs no privileges, writes
 nothing, and always exits 0: an absent source is a fact about the board, not
 an error. The report ends with the config settings that suppress a reading the
-host could otherwise produce (`ping_enabled`, `modem_enabled`, the ignore
-globs).
+host could otherwise produce (`ping_enabled`, `modem_enabled`,
+`alerts_enabled`, `kernel_log_enabled`, `services_enabled`, the ignore globs).
 
 `ucmon --check-config` names the keys in your config file that ucmon does not
 recognise, with their line numbers, and exits non-zero when it finds any, so a
@@ -108,7 +110,7 @@ ucmon runs with sensible defaults and needs no config. To customise, create
 `~/.config/ucmon/config.toml` (respects `$XDG_CONFIG_HOME`):
 
 ```toml
-start_tab        = "cpu"   # cpu | mem | proc | disk | net | power | gpu | alerts
+start_tab        = "cpu"   # cpu | mem | proc | disk | net | power | gpu | alerts | kernel | services
 fast_interval    = "1s"    # CPU / memory / network throughput tick
 proc_interval    = "3s"    # process & connection list (also the ping cadence)
 slow_interval    = "5s"    # disk, power, GPU/SoC, iw
@@ -173,6 +175,10 @@ temp_from_trip_points = true
 # out to mmcli on the slow tick.
 # modem_enabled  = true
 
+# systemd services for the Services tab and failed-unit alerts. Polls
+# systemctl every slow tick while the tab is open, every sixth otherwise.
+services_enabled = true
+
 # History, limits and output paths
 history_len    = 200     # sparkline ring-buffer length
 procs_cap      = 200     # process rows rendered
@@ -235,7 +241,7 @@ make help               # list all targets
 |--------------------|------------------------------|
 | `tab` / `→`        | Next tab                     |
 | `shift+tab` / `←`  | Previous tab                 |
-| `1` – `8`          | Jump to tab                  |
+| `1` – `9`, `0`     | Jump to tab (`9` Kernel, `0` Services) |
 | `?`                | Help overlay (all bindings)  |
 | `space`            | Pause / resume sampling (alerts keep running) |
 | `z`                | Expand a metric to a full-screen graph |
@@ -244,18 +250,20 @@ make help               # list all targets
 | `g`                | Cycle cpufreq governor (CPU tab) |
 | `+` / `-`          | Adjust backlight (GPU tab)    |
 | `m`                | Mute / unmute alert banner (Alerts tab) |
-| `c`                | Clear alert log (Alerts tab) |
-| `/`                | Activate search (procs, net) |
-| `enter`            | Apply search / open process details |
-| `esc`              | Cancel search / kill / close overlay |
+| `c`                | Clear alert log (Alerts tab) / clear the view (Kernel tab) |
+| `/`                | Activate search (procs, net, kernel, services) |
+| `enter`            | Apply search / open process details / service status |
+| `esc`              | Cancel search / confirmation / close overlay |
 | `ctrl+u`           | Clear search filter          |
-| `↑` `↓` PgUp/PgDn  | Move cursor (procs) / scroll |
-| `home` / `end`     | First / last process row     |
+| `↑` `↓` PgUp/PgDn  | Move cursor (procs, services) / scroll |
+| `home` / `end`     | First / last row; on the Kernel tab, oldest / newest line (`end` resumes following) |
 | `s`                | Cycle process sort (CPU/MEM/I-O/PID/NAME) |
 | `t`                | Toggle process tree / flat view |
 | `k` / `K`          | SIGTERM / SIGKILL selected process (confirm with `y`) |
 | `j` / `k`          | Select interface (network tab) |
-| `f`                | Cycle connection state filter (network tab) |
+| `f`                | Cycle filter: connection state (network), category (kernel), unit state (services) |
+| `l`                | Cycle severity filter (kernel tab) |
+| `S` / `X` / `R`    | Start / stop / restart selected service (confirm with `y`) |
 | `ctrl+c`           | Quit                         |
 
 In the process detail view: `+`/`-` renice, `p` SIGSTOP, `c` SIGCONT, `k`/`K` kill, `esc`/`q`/`enter` close. If the process exits while the view is open, it freezes on the last readings and says so; only the close keys work.
@@ -279,6 +287,7 @@ In the expanded graph (`z`): `←`/`→` (or `j`/`k`) step between metrics, `z`/
 | Battery/throttle| 5s       |
 | WiFi `iw` details | 5s     |
 | Storage wear / modem | 5s  |
+| systemd services | 5s with the Services tab open, 30s otherwise |
 
 ## Target Platforms
 

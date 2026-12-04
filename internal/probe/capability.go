@@ -70,6 +70,7 @@ func Capabilities(backlightDevice string) []Capability {
 		CheckModemManager(),
 		CheckUnprivilegedICMP(),
 		CheckStorageWear(),
+		CheckServices(),
 	}
 }
 

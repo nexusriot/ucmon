@@ -346,6 +346,7 @@ func (m Model) currentAlertConds() map[string]alertCond {
 		m.oom.conds(conds, m.alertNow(), w)
 		m.klog.conds(conds, m.alertNow(), w, m.mountOf)
 	}
+	m.serviceConds(conds)
 
 	// Filesystems. Skip read-only images (snaps, ISOs, erofs): packed to
 	// size, they sit at 100% by design.

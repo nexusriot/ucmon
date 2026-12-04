@@ -26,6 +26,7 @@ ucmon/
 │   │   ├── power.go            # Battery (incl. health), RPi throttle, load average
 │   │   ├── storage.go          # SD/eMMC wear, pre-EOL, read-only lockout (sysfs)
 │   │   ├── modem.go            # WWAN modem status via mmcli (ModemManager)
+│   │   ├── services.go         # systemd services: list, start/stop/restart, status (systemctl)
 │   │   ├── gpu.go              # VideoCore clocks/temp/volts/mem (vcgencmd)
 │   │   ├── backlight.go        # Display backlight read/set (/sys/class/backlight)
 │   │   ├── capability.go       # Capability type + the doctor check set (each probe owns its own check)
@@ -34,7 +35,21 @@ ucmon/
 │   │   ├── config.go           # Parsing, defaults, Sanitize, unrecognised-key collection
 │   │   └── ignore.go           # net/disk/temp ignore globs
 │   └── ui/                     # Presentation layer
-│       ├── model.go            # Bubble Tea model (state, Update, View)
+│       ├── model.go            # Model (shared state + embedded per-tab state), NewModel, Init, Update dispatch, View
+│       ├── tabs.go             # Tab registry: order, names, jump keys, header, footer hints
+│       ├── keys.go             # Key routing: confirmations, overlays, global keys, per-tab keys, search boxes
+│       ├── fetch.go            # Message types, sampling commands, the tick schedule (onTick)
+│       ├── format.go           # Formatting shared by several tabs (PSI lines)
+│       ├── tab_cpu.go          # CPU/Temp tab: cpuState, applyCPU, keys, view
+│       ├── tab_mem.go          # Memory tab
+│       ├── tab_procs.go        # Processes tab: list, cursor, sort/tree, search, kill confirmation
+│       ├── tab_disk.go         # Disk tab
+│       ├── tab_net.go          # Network tab: interfaces, connections, WiFi, ping, modem
+│       ├── tab_power.go        # Power tab
+│       ├── tab_gpu.go          # GPU tab + backlight
+│       ├── tab_alerts.go       # Alerts tab, banner
+│       ├── tab_kernel.go       # Kernel tab: kernel log tail, level/category/search filters
+│       ├── tab_services.go     # Services tab: systemd units, actions, status overlay, failed-unit alerts
 │       ├── alerts.go           # Alert engine (flap damping) + delivery (bell/cmd/file)
 │       ├── behind.go           # Fetch guards + sampling-lateness badge
 │       ├── filter.go           # Applies the ignore lists to incoming snapshots
@@ -523,6 +538,69 @@ keeps the full layout.
   scrollable, newest-first timestamped log. `m` mutes/unmutes the banner, `c`
   clears the log. The tab label carries a live `(N)` active-count badge.
 
+### UI package layout
+
+`Model` is one Bubble Tea model, but its state is split by tab: each
+`tab_*.go` file declares a state struct (`cpuState`, `procState`,
+`netState`, `kernelState`, `svcState`, …) that `Model` embeds. Embedding
+keeps the fields promoted — `m.procsVP`, `m.netSnap` read the same as
+before — while the declaration sits next to the code that uses it, and a
+tab's constructor (`newProcState`, `newNetState(cfg)`) builds its own
+viewports, search boxes and samplers.
+
+The same split applies to behaviour. `Update` is a dispatcher: a sampling
+reply goes to the owning tab's `applyX`, a key to `handleKey` (keys.go), and
+anything else (mouse, cursor blink) to `routeToTab`. `handleKey` gives the
+keyboard to whatever is in front, in a fixed order — a pending y/N
+confirmation, the help overlay, the zoomed graph, the process detail or
+service status overlay, a focused search box — then the global keys, then
+the active tab's `xxxKey(key) (tea.Cmd, bool)`, and finally the tab's
+viewport, so an unclaimed arrow still scrolls. Search boxes share one
+`updateSearch` helper. `tabs.go` holds the tab registry: order, the names
+`start_tab`/`--tab` accept, the jump key (the position: 1–9, then 0) and
+footer hints. The header degrades in steps on a narrow terminal: it drops
+the size readout, then the padding between tabs, and only then windows the
+strip (marking the cut with `…`) so the active tab stays visible. At the
+uConsole's 120 columns all ten tabs fit, badges included.
+
+### Kernel tab
+
+The kernel-log follower feeds two consumers: the alert classifier (above)
+and the Kernel tab, which keeps every kernel record (`probe.KernelRecord`:
+sequence number, syslog level, time, text) in a 3000-line ring. The watcher
+starts at the end of the log, because earlier errors are history rather
+than alerts, but the tab starts from what the ring already holds: one
+non-blocking read of `/dev/kmsg` from the beginning, at startup. The two
+reads may overlap by a line, so the tab keys records by the kernel's
+sequence number. A FIFO stand-in (the e2e sandbox) has no history and is
+not read twice. Each line is categorised once on arrival — storage, USB,
+power, thermal, net — by first-matching regexp (power before USB so an
+over-current is power; storage before USB so usb-storage is storage), and
+the view filters by level (`l`: all → info+ → warn+ → err+), category
+(`f`) and search (`/`). The viewport follows the newest line until the user
+scrolls back; `end` resumes. Text goes through `probe.Printable`: a USB
+device chooses its own product string.
+
+### Services tab
+
+`internal/probe/services.go` shells out to `systemctl list-units
+--type=service --all --plain --no-legend` with the same graceful absence as
+vcgencmd and mmcli: no `systemctl`, or no `/run/systemd/system` (systemd not
+PID 1 — a container), is a reason the tab shows, not an error. Units systemd
+only knows by name (`not-found` and inactive) are dropped; the list is
+ordered failed, in-transition, active, the rest. The poll runs every slow
+round while the tab is open and every sixth otherwise — often enough for the
+per-unit `svc:<unit>` warning that a failed unit raises, rarely enough that
+a fork is not part of every slow tick. It goes through the fetch guards like
+every other probe. `--once` and the exporter do not list services.
+
+Actions (`S`/`X`/`R`: start/stop/restart) take a y/N confirmation like a
+kill, run `systemctl --no-ask-password <verb> -- <unit>` off the UI thread
+with a 30 s timeout, and report systemctl's own first line on failure
+(usually "Access denied": there is no terminal behind the TUI to ask for a
+password on). `enter` shows `systemctl status` in an overlay. The cursor
+follows its unit across refreshes, as the process cursor follows its PID.
+
 ### Snapshot export (`w`, any tab) and `--once`
 
 `internal/ui/export.go` writes a plain-text dump of all current readings — CPU
@@ -654,10 +732,10 @@ asserts exactly that.
   this minute's reading would be a lie told convincingly.
 - `?` opens a **help overlay** listing every key binding; any of
   `?`/`esc`/`q`/`enter` closes it. On wide-but-short screens like the
-  uConsole it uses two columns, split between whole sections where the
-  taller column is shortest; each section's key column is as wide as its
-  longest key, and a description that does not fit wraps instead of being
-  cut off.
+  uConsole it uses two columns (three when two cannot hold it), split
+  between whole sections at the smallest height that keeps every section
+  whole; each section's key column is as wide as its longest key, and a
+  description that does not fit wraps instead of being cut off.
 - `space` **pauses** sampling: the tick loop keeps running but issues no
   sampling fetches, freezing every reading (the header shows `⏸ PAUSED`). The
   kernel log and the OOM counter are still read. In-flight results still land.
@@ -726,7 +804,7 @@ delivery/damping keys `alert_clear_ticks`, `alert_bell`, `alert_cmd`,
 `ping_enabled`, `ping_target`, `ping_loss_warn_pct`, `psi_warn_pct`,
 `modem_enabled`, the rate-based alert keys `batt_drain_warn_pct_h`,
 `disk_full_warn_hours`, `temp_rise_warn_c_per_min`, the event alert key
-`event_alert_minutes`, `kernel_log_enabled`, the output and limit keys
+`event_alert_minutes`, `kernel_log_enabled`, `services_enabled`, the output and limit keys
 `history_len`, `procs_cap`, `report_dir` (supports `~/`), `history_file`
 (supports `~/`), `metrics_listen`, and the ignore lists `net_ignore`,
 `disk_ignore`, `temp_ignore`. See the README for an annotated example.
@@ -760,7 +838,7 @@ raise a WiFi alert or hold a history buffer. The default lists are empty.
 |------------------|---------------------------|
 | `tab` / `→`      | Next tab                  |
 | `shift+tab` / `←`| Previous tab              |
-| `1` - `8`        | Jump to tab               |
+| `1` - `9`, `0`   | Jump to tab (`9` Kernel, `0` Services) |
 | `?`              | Help overlay              |
 | `space`          | Pause sampling (alerts keep running) |
 | `z` / `Z`        | Expand a metric / reset peaks |
@@ -768,16 +846,19 @@ raise a WiFi alert or hold a history buffer. The default lists are empty.
 | `+` / `-`        | Adjust backlight (tab 7)  |
 | `w`              | Write snapshot report     |
 | `m` / `c`        | Mute banner / clear log (tab 8) |
-| `/`              | Activate search (tabs 3,5)|
-| `enter`          | Apply search / process details (tab 3) |
-| `esc`            | Cancel search / kill / close overlay |
+| `/`              | Activate search (tabs 3, 5, 9, 0) |
+| `enter`          | Apply search / process details (tab 3) / service status (tab 0) |
+| `esc`            | Cancel search / confirmation / close overlay |
 | `ctrl+u`         | Clear search filter       |
-| `↑` `↓` PgUp/Dn `home` `end` | Move cursor (procs)/scroll|
+| `↑` `↓` PgUp/Dn `home` `end` | Move cursor (procs, services) / scroll |
 | `s`              | Cycle process sort        |
 | `t`              | Toggle process tree view  |
 | `k` / `K`        | SIGTERM / SIGKILL (procs; `y`/`enter` confirms) |
 | `j` / `k`        | Select interface (net)    |
-| `f`              | Connection state filter (net) |
+| `f`              | Filter: connection state (net), category (kernel), unit state (services) |
+| `l`              | Severity filter (kernel)  |
+| `c`              | Clear the view (kernel)   |
+| `S` / `X` / `R`  | Start / stop / restart service (`y` confirms) |
 | `ctrl+c`         | Quit                      |
 
 Process detail overlay: `+`/`-` renice, `p`/`c` SIGSTOP/SIGCONT, `k`/`K` kill,
